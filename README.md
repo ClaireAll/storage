@@ -184,6 +184,22 @@ const supabase = createAdminClient();
 
 表创建后执行 `scripts/atlas-access.sql`：开启 RLS，并撤销 `anon`、`authenticated` 的直接访问权限。图谱只通过鉴权后的 `/api/atlas` 接口访问。
 
+## 公开简历与作品集
+
+访问 `/resume` 可免登录查看 Claire 的个人简历，包含工作经历、技术能力及五个项目：Storage AI、九数云、FineBI、Codex Skills 和 Developer Extensions。
+
+- 项目详情地址为 `/resume/projects/{slug}`，对应 `storage`、`cloud`、`finebi`、`workflow`、`extensions`，可独立访问和分享。
+- 登录后的 Storage 顶栏提供个人简历入口；分享按钮复制当前页面的公开地址，剪贴板不可用时可手动复制。
+- 页面使用蓝灰首屏、金属主视觉、滚动文字、项目悬停预览和横向画廊；画廊首尾卡片完整进入视野，末图提前到位并保留展示区间。
+- 支持桌面与手机布局及系统减少动态效果设置，滚动条活动状态由统一 Provider 管理。
+- 内容集中维护在 `src/app/(share)/resume/resume-data.ts`；主视觉、项目截图与概念封面位于 `public/resume`。公开页不读取私人库存数据，截图及联系方式随页面公开。
+
+相关回归检查：
+
+```bash
+node --test tests/resume.test.mjs tests/scroll-activity-performance.test.mjs
+```
+
 ## 投资行情
 
 投资页使用腾讯财经公开股票行情和天天基金 `FundValuationLast` 批量估值接口，主源不可用时尝试备用源。旧的基金 JSONP 估值地址已停用。

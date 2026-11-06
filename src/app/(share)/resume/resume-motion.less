@@ -1,0 +1,42 @@
+// Named scroll timelines, keyframes and document-transition pseudo-elements
+// are kept here; static layout and responsive styles live in Tailwind classes.
+@view-transition { navigation: auto; }
+
+html:has([data-resume-shell])::view-transition-group(root) { animation-duration: .65s; }
+html:has([data-resume-home])::view-transition-old(root) { animation: resume-page-out .65s cubic-bezier(.65,0,.2,1) both; }
+html:has([data-resume-case])::view-transition-new(root) { animation: resume-page-in .65s cubic-bezier(.65,0,.2,1) both; }
+html:has([data-resume-case])::view-transition-old(root) { animation: resume-page-back-out .65s cubic-bezier(.65,0,.2,1) both; }
+html:has([data-resume-home])::view-transition-new(root) { animation: resume-page-back-in .65s cubic-bezier(.65,0,.2,1) both; }
+
+@keyframes resume-page-out { to { transform: translateY(-12%); opacity: .3; } }
+@keyframes resume-page-in { from { transform: translateY(100%); } to { transform: translateY(0); } }
+@keyframes resume-page-back-out { to { transform: translateY(100%); } }
+@keyframes resume-page-back-in { from { transform: translateY(-12%); opacity: .3; } to { transform: translateY(0); opacity: 1; } }
+@keyframes resume-hero-exit { from { transform: translateY(0) rotate(-8deg); } to { transform: translateY(190px) rotate(15deg); } }
+@keyframes resume-name-exit { from { transform: translateX(0); } to { transform: translateX(-210px); } }
+@keyframes resume-reveal { from { opacity: .25; transform: translateY(65px); } to { opacity: 1; transform: translateY(0); } }
+@keyframes resume-gallery-shift { from { transform: translateX(0); } to { transform: translateX(min(0px, calc(100cqw - 100%))); } }
+@keyframes resume-flatten { from { transform: scaleY(1); } to { transform: scaleY(.02); } }
+@keyframes resume-contact-rise { from { transform: translateY(95px); } to { transform: translateY(0); } }
+
+@supports (animation-timeline: view()) {
+  .resume-shell {
+    .resume-art { animation: resume-hero-exit linear both; animation-timeline: --resume-hero; animation-range: exit 0% exit 100%; }
+    .resume-name { animation: resume-name-exit linear both; animation-timeline: --resume-hero; animation-range: exit 0% exit 100%; }
+    .resume-reveal { animation: resume-reveal linear both; animation-timeline: view(); animation-range: entry 0% entry 90%; }
+    .resume-gallery-track { animation: resume-gallery-shift linear both; animation-timeline: --resume-gallery; animation-range: entry 100% contain 70%; }
+    .resume-footer-curve { animation: resume-flatten linear both; animation-timeline: --resume-footer; animation-range: entry 0% entry 75%; }
+    .resume-contact-content { animation: resume-contact-rise linear both; animation-timeline: --resume-footer; animation-range: entry 0% entry 100%; }
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .resume-shell .resume-art,
+  .resume-shell .resume-name,
+  .resume-shell .resume-reveal,
+  .resume-shell .resume-gallery-track,
+  .resume-shell .resume-footer-curve,
+  .resume-shell .resume-contact-content { animation: none; transform: none; opacity: 1; }
+  html:has([data-resume-shell])::view-transition-old(root),
+  html:has([data-resume-shell])::view-transition-new(root) { animation: none; }
+}

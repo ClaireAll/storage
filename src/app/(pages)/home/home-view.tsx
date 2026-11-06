@@ -20,7 +20,7 @@ import {
 } from "@/app/(pages)/theme/theme-utils";
 import type { ThemeConfig } from "@/app/(pages)/theme/types";
 import { cn } from "@/lib/utils";
-import { App, Empty, Layout, Space } from "antd";
+import { App, Button, Empty, Layout, Space } from "antd";
 import { SessionProvider } from "next-auth/react";
 import { useRouter } from "next/navigation";
 import {
@@ -383,6 +383,7 @@ export default function HomePage({
                     </span>
                   </div>
                   <Space className="shrink-0">
+                    <Button type="text" href="/resume" target="_blank" rel="noopener noreferrer">个人简历 ↗</Button>
                     <HobbyShareControl portalHost={hobbySharePortalHost} />
                     <ThemeControl />
                   </Space>
