@@ -1,3 +1,13 @@
+import {
+  getPayloadId,
+  isDateString,
+  jsonError,
+  parseCategory,
+  parseCount,
+  parsePrice,
+  requireAuthUserId,
+  type ItemIdField,
+} from "@/app/api/_utils/route-helpers";
 import type { ItemCategory, ItemWriteValues } from "@/app/utils/database";
 import {
   createItem,
@@ -12,10 +22,6 @@ import {
 import { createClient } from "@/utils/supabase/server";
 import { randomUUID } from "crypto";
 import { NextResponse } from "next/server";
-import { auth } from "../../../../auth";
-
-type IdField = "b_id" | "c_id" | "h_id" | "p_id" | "s_id" | "t_id";
-type CountMode = "optional" | "required";
 
 type ImageItemPayload = {
   category?: number;
@@ -26,7 +32,7 @@ type ImageItemPayload = {
   price?: number;
   season?: string;
   timeStamp?: string;
-} & Partial<Record<IdField, string | number>>;
+} & Partial<Record<ItemIdField, string | number>>;
 
 type ParsedImageItemValues = {
   category: number | null;
@@ -55,10 +61,10 @@ type ImageItemRouteMessages = {
 
 type ImageItemRouteConfig = {
   category: ItemCategory;
-  countMode?: CountMode;
+  countMode?: "optional" | "required";
   directory: DeleteOwnOssObjectDirectory;
   generatedIdField?: "c_id" | "s_id";
-  idFields: IdField[];
+  idFields: ItemIdField[];
   messages: ImageItemRouteMessages;
   requireColor?: boolean;
   requireSeason?: boolean;
@@ -67,10 +73,6 @@ type ImageItemRouteConfig = {
 
 const seasons = ["春", "夏", "秋", "冬"];
 const seasonSeparatorPattern = /\s+/;
-
-function isDateString(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
-}
 
 function isHexColor(value: string) {
   return /^#[0-9a-fA-F]{6}$/.test(value);
@@ -82,38 +84,6 @@ function isValidSeasonValue(value: string) {
   return values.length > 0 && values.every((season) => seasons.includes(season));
 }
 
-function getItemId(payload: ImageItemPayload, idFields: IdField[]) {
-  for (const field of idFields) {
-    const value = payload[field];
-
-    if (typeof value === "number" || typeof value === "string") {
-      const id = String(value).trim();
-
-      if (id) {
-        return id;
-      }
-    }
-  }
-
-  return "";
-}
-
-function parseNumber(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Number(value.toFixed(2))
-    : null;
-}
-
-function parseCount(value: unknown) {
-  return typeof value === "number" && Number.isFinite(value)
-    ? Math.floor(value)
-    : null;
-}
-
-function parseCategory(value: unknown) {
-  return typeof value === "number" && Number.isInteger(value) ? value : null;
-}
-
 function parseImageItemValues(
   payload: ImageItemPayload,
 ): ParsedImageItemValues {
@@ -123,7 +93,7 @@ function parseImageItemValues(
     count: parseCount(payload.count),
     name: payload.name?.trim() ?? "",
     picUrl: payload.pic_url?.trim() ?? "",
-    price: parseNumber(payload.price),
+    price: parsePrice(payload.price),
     season: payload.season?.trim() ?? "",
     timeStamp: payload.timeStamp?.trim() ?? "",
   };
@@ -211,26 +181,17 @@ function toWriteValues(
   return writeValues;
 }
 
-function jsonError(message: string, status: number) {
-  return NextResponse.json({ message }, { status });
-}
-
 export function createImageItemRouteHandlers(config: ImageItemRouteConfig) {
   async function POST(request: Request) {
-    const session = await auth();
-
-    if (!session?.user?.id) {
-      return jsonError("请先登录", 401);
-    }
+    const authResult = await requireAuthUserId();
+    if (authResult.response) return authResult.response;
+    const { userId } = authResult;
 
     const values = parseImageItemValues(
       (await request.json()) as ImageItemPayload,
     );
     const validationMessage = validateImageItemValues(config, values);
-
-    if (validationMessage) {
-      return jsonError(validationMessage, 400);
-    }
+    if (validationMessage) return jsonError(validationMessage);
 
     const supabase = await createClient();
     const baseValues = toWriteValues(config, values);
@@ -243,83 +204,61 @@ export function createImageItemRouteHandlers(config: ImageItemRouteConfig) {
     const { data, error } = await createItem(
       supabase,
       config.category,
-      session.user.id,
+      userId,
       createValues,
     );
 
-    if (error) {
-      return jsonError(error.message, 500);
-    }
-
-    return NextResponse.json(data);
+    return error ? jsonError(error.message, 500) : NextResponse.json(data);
   }
 
   async function PUT(request: Request) {
-    const session = await auth();
-
-    if (!session?.user?.id) {
-      return jsonError("请先登录", 401);
-    }
+    const authResult = await requireAuthUserId();
+    if (authResult.response) return authResult.response;
+    const { userId } = authResult;
 
     const payload = (await request.json()) as ImageItemPayload;
-    const itemId = getItemId(payload, config.idFields);
+    const itemId = getPayloadId(payload, config.idFields);
+    if (!itemId) return jsonError(config.messages.id);
+
     const values = parseImageItemValues(payload);
     const validationMessage = validateImageItemValues(config, values);
-
-    if (!itemId) {
-      return jsonError(config.messages.id, 400);
-    }
-
-    if (validationMessage) {
-      return jsonError(validationMessage, 400);
-    }
+    if (validationMessage) return jsonError(validationMessage);
 
     const supabase = await createClient();
     const { data, error } = await updateItem(
       supabase,
       config.category,
-      session.user.id,
+      userId,
       itemId,
       toWriteValues(config, values),
     );
 
-    if (error) {
-      return jsonError(error.message, 500);
-    }
-
-    return NextResponse.json(data);
+    return error ? jsonError(error.message, 500) : NextResponse.json(data);
   }
 
   async function DELETE(request: Request) {
-    const session = await auth();
+    const authResult = await requireAuthUserId();
+    if (authResult.response) return authResult.response;
+    const { userId } = authResult;
 
-    if (!session?.user?.id) {
-      return jsonError("请先登录", 401);
-    }
-
-    const payload = (await request.json()) as ImageItemPayload;
-    const itemId = getItemId(payload, config.idFields);
-
-    if (!itemId) {
-      return jsonError(config.messages.id, 400);
-    }
+    const itemId = getPayloadId(
+      (await request.json()) as ImageItemPayload,
+      config.idFields,
+    );
+    if (!itemId) return jsonError(config.messages.id);
 
     const supabase = await createClient();
-    const { data: currentItem, error: currentItemError } =
-      await getItemPicture(supabase, config.category, session.user.id, itemId);
-
-    if (currentItemError) {
-      return jsonError(currentItemError.message, 500);
-    }
-
-    if (!currentItem) {
-      return jsonError(config.messages.notFound, 404);
-    }
+    const { data: currentItem, error: currentItemError } = await getItemPicture(
+      supabase,
+      config.category,
+      userId,
+      itemId,
+    );
+    if (currentItemError) return jsonError(currentItemError.message, 500);
+    if (!currentItem) return jsonError(config.messages.notFound, 404);
 
     try {
-      await deleteOwnOssObject(currentItem.pic_url, session.user.id, [
-        config.directory,
-      ]);
+      await deleteOwnOssObject(currentItem.pic_url, userId, [config.directory]);
     } catch (error) {
       return jsonError(
         error instanceof Error
@@ -332,15 +271,13 @@ export function createImageItemRouteHandlers(config: ImageItemRouteConfig) {
     const { error } = await deleteItem(
       supabase,
       config.category,
-      session.user.id,
+      userId,
       itemId,
     );
 
-    if (error) {
-      return jsonError(error.message, 500);
-    }
-
-    return NextResponse.json({ ok: true });
+    return error
+      ? jsonError(error.message, 500)
+      : NextResponse.json({ ok: true });
   }
 
   return { DELETE, POST, PUT };

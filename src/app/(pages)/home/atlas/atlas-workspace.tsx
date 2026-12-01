@@ -24,6 +24,7 @@ import {
   type ReactFlowInstance,
   type Connection,
   type Viewport,
+  type OnBeforeDelete,
 } from "@xyflow/react";
 import "@xyflow/react/dist/style.css";
 import {
@@ -55,12 +56,14 @@ import {
   SelectOutlined,
   DragOutlined,
   RetweetOutlined,
+  MinusOutlined,
 } from "@ant-design/icons";
 import { uploadImageToOss } from "@/utils/oss";
 import { HomeContentFullscreenButton } from "../home-content-fullscreen";
 import { AtlasEditor } from "./atlas-editor";
 import { AtlasInspector } from "./atlas-inspector";
 import { AtlasInspectorLayout } from "./atlas-inspector-layout";
+import { AtlasBatchToolbar } from "./atlas-batch-toolbar";
 import { opaqueAtlasColor, randomAtlasColor } from "./atlas-colors";
 import {
   AtlasAppearancePanel,
@@ -78,6 +81,12 @@ import {
   moveAtlasNodes,
   updateAtlasCategory,
   addAtlasCategory,
+  atlasBranchNodeIds,
+  atlasHiddenNodeIds,
+  setAtlasNodeCollapsed,
+  batchUpdateAtlasNodes,
+  removeAtlasNodes,
+  type AtlasBatchUpdate,
   type AtlasAppearance,
   type AtlasGraph,
   type AtlasNode,
@@ -99,6 +108,10 @@ type NodeData = {
   glow: boolean;
   editing: boolean;
   finishCreate: (title: string) => void;
+  hasChildren: boolean;
+  collapsed: boolean;
+  collapseDisabled: boolean;
+  toggleCollapse: (id: string) => void;
 };
 type FlowNode = Node<NodeData, "knowledge">;
 
@@ -144,12 +157,11 @@ const KnowledgeNode = memo(function KnowledgeNode({
             }}
           />
         </>
-      ) : (
+      ) : !data.editing && (
         <div
-          className="flex items-center justify-center rounded-full border-2"
+          className="max-w-44 min-w-16 rounded-md border-2 px-3 py-2 text-center text-xs leading-5 break-words"
           style={{
-            width: data.size,
-            height: data.size,
+            color: data.appearance.nodeStyle === "solid" ? canvasTextColor(data.color) : "var(--atlas-text)",
             backgroundColor:
               data.appearance.nodeStyle === "solid"
                 ? data.color
@@ -162,9 +174,10 @@ const KnowledgeNode = memo(function KnowledgeNode({
           }}
         >
           <span
-            className="size-2 rounded-full"
-            style={{ backgroundColor: data.color }}
-          />
+            style={{ visibility: hideLabel && !selected && data.size < 58 ? "hidden" : "visible" }}
+          >
+            {data.title}
+          </span>
         </div>
       )}
       {data.editing ? (
@@ -180,7 +193,7 @@ const KnowledgeNode = memo(function KnowledgeNode({
             if (event.key === "Escape") data.finishCreate("");
           }}
         />
-      ) : <span
+      ) : data.image ? <span
         className="mt-2 max-w-44 break-words text-center text-xs leading-5"
         style={{
           color: "var(--atlas-text)",
@@ -190,7 +203,7 @@ const KnowledgeNode = memo(function KnowledgeNode({
       >
         {data.title}
         {data.fixed ? " · 固定" : ""}
-      </span>}
+      </span> : null}
       {!data.readOnly && (
         <>
           <Handle
@@ -206,6 +219,22 @@ const KnowledgeNode = memo(function KnowledgeNode({
             style={{ background: data.color, width: 10, height: 10 }}
           />
         </>
+      )}
+      {data.hasChildren && !data.editing && (
+        <Tooltip title={data.collapseDisabled ? "保存、命名或搜索期间暂不可折叠" : data.collapsed ? "展开分支" : "收起分支"}>
+          <Button
+            aria-label={`${data.title}：${data.collapsed ? "展开分支" : "收起分支"}`}
+            aria-expanded={!data.collapsed}
+            aria-controls="atlas-canvas"
+            className="nodrag nopan absolute -right-3 top-0"
+            size="small"
+            shape="circle"
+            disabled={data.collapseDisabled}
+            icon={data.collapsed ? <PlusOutlined aria-hidden /> : <MinusOutlined aria-hidden />}
+            onClick={event => { event.stopPropagation(); data.toggleCollapse(id); }}
+            onKeyDown={event => event.stopPropagation()}
+          />
+        </Tooltip>
       )}
     </div>
   );
@@ -244,6 +273,9 @@ function AtlasCanvas() {
   const layoutWorker = useRef<Worker | null>(null);
   const savingRef = useRef(false);
   const [readOnly, setReadOnly] = useState(true);
+  const readOnlyRef = useRef(true);
+  const [viewCollapsed, setViewCollapsed] = useState<Record<string, boolean>>({});
+  const deletePending = useRef(false);
   const [query, setQuery] = useState("");
   const [selection, setSelection] = useState<{
     type: "node" | "edge";
@@ -330,6 +362,7 @@ function AtlasCanvas() {
       if (!response.ok) throw new Error(data.message);
       setLoadError("");
       const next = data.graph ?? createExampleGraph();
+      setViewCollapsed({});
       change(next, false);
       setBaseline(data.graph ? JSON.stringify(next) : "");
       setCleanupPending(data.cleanupPending);
@@ -346,7 +379,7 @@ function AtlasCanvas() {
   }, [load]);
   useEffect(() => {
     const media = window.matchMedia("(max-width: 767px)");
-    const update = () => setReadOnly(media.matches);
+    const update = () => { readOnlyRef.current = media.matches; setReadOnly(media.matches); };
     queueMicrotask(update);
     media.addEventListener("change", update);
     return () => media.removeEventListener("change", update);
@@ -707,18 +740,70 @@ function AtlasCanvas() {
   const deleteElements = (nodes: { id: string }[], edges: { id: string }[] = []) => {
     const current = graphRef.current;
     if (!current || readOnly || savingRef.current) return;
-    const nodeIds = new Set(nodes.map(node => node.id));
-    const edgeIds = new Set(edges.map(edge => edge.id));
-    change({
-      ...current,
-      nodes: current.nodes.filter(node => !nodeIds.has(node.id)),
-      edges: current.edges.filter(edge => !edgeIds.has(edge.id) && !nodeIds.has(edge.source) && !nodeIds.has(edge.target)),
-    });
+    const next = removeAtlasNodes(current, nodes.map(node => node.id), edges.map(edge => edge.id));
+    if (next !== current) change(next);
     setSelection(null);
     setSelectedNodeIds(new Set());
     setSelectedEdgeIds(new Set());
   };
-  const deleteNode = (node: AtlasNode) => deleteElements([node]);
+  const deleteNode = (node: AtlasNode) => { void flowRef.current?.deleteElements({ nodes: [{ id: node.id }] }); };
+
+  /** 在原生删除钩子内扩展后代范围，确认后仍走同一条删除与撤销链路。 */
+  const beforeDelete: OnBeforeDelete<FlowNode> = async ({ nodes, edges }) => {
+    const current = graphRef.current;
+    if (!current || readOnly || savingRef.current || newNodeRef.current || deletePending.current) return false;
+    if (!nodes.length) return true;
+    const ids = atlasBranchNodeIds(current, nodes.map(node => node.id));
+    const explicitEdges = new Set(edges.map(edge => edge.id));
+    const affectedNodes = flowRef.current?.getNodes().filter(node => ids.has(node.id)) ?? nodes;
+    const affectedEdges = flowRef.current?.getEdges().filter(edge => ids.has(edge.source) || ids.has(edge.target) || explicitEdges.has(edge.id)) ?? edges;
+    deletePending.current = true;
+    try {
+      return await new Promise(resolve => {
+        modal.confirm({
+          getContainer: popupContainer,
+          title: `删除 ${ids.size} 个节点？`,
+          content: <div className="flex flex-col gap-2 text-pretty text-sm">
+            <p className="m-0 tabular-nums">选中 {nodes.length} 个节点，实际影响 {ids.size} 个节点、{affectedEdges.length} 条连线。</p>
+            <p className="m-0">包含全部后代、隐藏节点及被其他分支引用的共享节点；相关连线一并移除。</p>
+            <p className="m-0">先应用到草稿，可撤销；手动保存后才写入服务器并清理不再引用的图片。</p>
+          </div>,
+          okText: "删除",
+          cancelText: "取消",
+          okButtonProps: { danger: true },
+          onOk: () => {
+            if (readOnlyRef.current || savingRef.current || graphRef.current !== current) {
+              message.warning("图谱或编辑状态已变化，请重新确认删除范围");
+              resolve(false);
+            } else resolve({ nodes: affectedNodes, edges: affectedEdges });
+          },
+          onCancel: () => resolve(false),
+          afterClose: () => resolve(false),
+        });
+      });
+    } finally { deletePending.current = false; }
+  };
+
+  const applyBatchUpdate = (roots: string[], action: AtlasBatchUpdate, expected: AtlasGraph) => {
+    const current = graphRef.current;
+    if (!current || readOnly || savingRef.current || newNodeRef.current) throw new Error("当前无法编辑，请稍后重试");
+    if (current !== expected) throw new Error("图谱已变化，请重新选择节点");
+    const next = batchUpdateAtlasNodes(current, roots, action);
+    if (next !== current) change(next);
+  };
+
+  const toggleCollapse = useCallback((id: string) => {
+    const current = graphRef.current;
+    if (!current || savingRef.current || newNodeRef.current) return;
+    const node = current.nodes.find(item => item.id === id);
+    if (!node) return;
+    if (readOnly) {
+      setViewCollapsed(previous => ({ ...previous, [id]: !(previous[id] ?? node.collapsed ?? false) }));
+    } else {
+      const next = setAtlasNodeCollapsed(current, id, !node.collapsed);
+      if (next !== current) change(next);
+    }
+  }, [change, readOnly]);
 
   /** 自动布局有固定迭代上限，不持续驱动画面和 React 渲染。 */
   const arrange = () => {
@@ -763,10 +848,17 @@ function AtlasCanvas() {
     worker.postMessage(current);
   };
 
-  const result = useMemo(
-    () => (graph ? searchGraph(graph, query) : null),
-    [graph, query],
-  );
+  const viewGraph = useMemo(() => graph && readOnly ? {
+    ...graph,
+    nodes: graph.nodes.map(node => viewCollapsed[node.id] === undefined ? node : { ...node, collapsed: viewCollapsed[node.id] }),
+  } : graph, [graph, readOnly, viewCollapsed]);
+  const result = useMemo(() => {
+    if (!viewGraph) return null;
+    const found = searchGraph(viewGraph, query);
+    if (query.trim()) return found;
+    const hidden = atlasHiddenNodeIds(viewGraph);
+    return { ...found, visible: new Set([...found.visible].filter(id => !hidden.has(id))) };
+  }, [viewGraph, query]);
   const appearance = useMemo(
     () => graph?.appearance ?? appearancePreset("clear"),
     [graph?.appearance],
@@ -789,8 +881,10 @@ function AtlasCanvas() {
       ]) ?? [],
     );
     const focus = new Set<string>();
+    const children = new Set<string>();
     if (selection?.type === "node") focus.add(selection.id);
     for (const edge of graph?.edges ?? []) {
+      if (edge.directed) children.add(edge.source);
       for (const id of [edge.source, edge.target])
         degree.set(id, (degree.get(id) ?? 0) + 1);
       const pair = JSON.stringify([edge.source, edge.target].sort());
@@ -804,7 +898,7 @@ function AtlasCanvas() {
         focus.add(edge.target);
       }
     }
-    return { degree, curve, focus, colors };
+    return { degree, curve, focus, colors, children };
   }, [graph, selection]);
   const resize = useCallback(
     (id: string, width: number) => patchNode(id, { width }),
@@ -818,13 +912,15 @@ function AtlasCanvas() {
     setDragPositions({});
   }, [change, readOnly]);
   const selectionChanged = useCallback(({ nodes, edges }: { nodes: FlowNode[]; edges: { id: string }[] }) => {
+    setSelectedNodeIds(current => current.size === nodes.length && nodes.every(node => current.has(node.id)) ? current : new Set(nodes.map(node => node.id)));
+    setSelectedEdgeIds(current => current.size === edges.length && edges.every(edge => current.has(edge.id)) ? current : new Set(edges.map(edge => edge.id)));
     setSelection(nodes.length === 1 && edges.length === 0 ? { type: "node", id: nodes[0].id } : nodes.length === 0 && edges.length === 1 ? { type: "edge", id: edges[0].id } : null);
   }, []);
-  const displayedGraph = useMemo(() => graph && newNode ? {
-    ...graph,
-    nodes: [...graph.nodes, newNode.node],
-    edges: newNode.edge ? [...graph.edges, newNode.edge] : graph.edges,
-  } : graph, [graph, newNode]);
+  const displayedGraph = useMemo(() => viewGraph && newNode ? {
+    ...viewGraph,
+    nodes: [...viewGraph.nodes, newNode.node],
+    edges: newNode.edge ? [...viewGraph.edges, newNode.edge] : viewGraph.edges,
+  } : viewGraph, [viewGraph, newNode]);
   const nodes = useMemo<FlowNode[]>(
     () =>
       displayedGraph?.nodes.map((node) => {
@@ -835,7 +931,7 @@ function AtlasCanvas() {
           type: "knowledge",
           position: dragPositions[node.id] ?? node.position,
           measured: nodeMeasurements[node.id],
-          selected: selectedNodeIds.has(node.id),
+          selected: selectedNodeIds.has(node.id) && !!result?.visible.has(node.id),
           hidden: node.id !== newNode?.node.id && !result?.visible.has(node.id),
           draggable: !readOnly && !saving && !node.fixed && node.id !== newNode?.node.id,
           style: node.image ? { width: node.width ?? 180 } : undefined,
@@ -843,6 +939,10 @@ function AtlasCanvas() {
             title: node.title,
             editing: node.id === newNode?.node.id,
             finishCreate,
+            hasChildren: topology.children?.has(node.id) ?? false,
+            collapsed: !!node.collapsed,
+            collapseDisabled: saving || !!newNode || !!query.trim(),
+            toggleCollapse,
             image: node.image,
             color:
               graph?.categories.find(
@@ -878,13 +978,15 @@ function AtlasCanvas() {
       topology,
       resize,
       appearance,
+      query,
+      toggleCollapse,
     ],
   );
   const edges = useMemo(
     () =>
       (graph ? [...graph.edges, ...(newNode?.edge ? [newNode.edge] : [])] : []).map((edge) => {
         const index = topology.curve.get(edge.id) ?? 0;
-        const selected = selectedEdgeIds.has(edge.id);
+        const selected = selectedEdgeIds.has(edge.id) && !!result?.visible.has(edge.source) && !!result?.visible.has(edge.target);
         const sourceColor =
           topology.colors.get(edge.source) ?? token.colorPrimary;
         const color = selected
@@ -1202,6 +1304,7 @@ function AtlasCanvas() {
           }
         >
         <div
+          id="atlas-canvas"
           className="relative min-h-0 min-w-0 flex-1"
           style={{ backgroundColor: canvasBackground }}
         >
@@ -1215,7 +1318,7 @@ function AtlasCanvas() {
             maxZoom={2}
             onlyRenderVisibleElements
             deleteKeyCode={readOnly || saving ? null : ["Delete", "Backspace"]}
-            onBeforeDelete={() => Promise.resolve(!readOnly && !savingRef.current && !newNodeRef.current)}
+            onBeforeDelete={beforeDelete}
             onDelete={({ nodes, edges }) => deleteElements(nodes, edges)}
             nodesConnectable={!readOnly && !saving}
             nodesDraggable={!readOnly && !saving}
@@ -1298,6 +1401,16 @@ function AtlasCanvas() {
             defaultViewport={graph.viewport}
           >
             <AtlasBackground appearance={appearance} color={canvasForeground} />
+            {!readOnly && <AtlasBatchToolbar
+              graph={graph}
+              nodeIds={[...selectedNodeIds].filter(id => result?.visible.has(id))}
+              visibleIds={result?.visible ?? new Set()}
+              disabled={saving || !!newNode || arranging}
+              onApply={applyBatchUpdate}
+              onDelete={roots => { void flowRef.current?.deleteElements({ nodes: roots.map(id => ({ id })) }); }}
+              onClear={() => { setSelectedNodeIds(new Set()); setSelectedEdgeIds(new Set()); setSelection(null); }}
+              getContainer={popupContainer}
+            />}
             <Controls
               showInteractive={false}
               orientation="horizontal"
@@ -1325,7 +1438,7 @@ function AtlasCanvas() {
           </div>
           {!!query && (
             <div className="absolute left-4 top-4 rounded bg-[var(--atlas-bg)] px-3 py-2 text-xs tabular-nums">
-              {result?.matched.size ?? 0} 个匹配
+              {result?.matched.size ?? 0} 个匹配 · 搜索暂时显示匹配及关联节点，清空后恢复折叠
             </div>
           )}
         </div>

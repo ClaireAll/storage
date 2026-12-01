@@ -1,9 +1,14 @@
 import { randomUUID } from "crypto";
 import { blogCategoryOptions } from "@/app/(pages)/home/constant";
+import {
+  getPayloadId,
+  jsonError,
+  parseCategory,
+  requireAuthUserId,
+} from "@/app/api/_utils/route-helpers";
 import { createItem, deleteItem, updateItem } from "@/app/utils/database";
 import { createClient } from "@/utils/supabase/server";
 import { NextResponse } from "next/server";
-import { auth } from "../../../../auth";
 
 type BlogCreatePayload = {
   category?: number;
@@ -11,39 +16,25 @@ type BlogCreatePayload = {
   url?: string;
 };
 
-type BlogUpdatePayload = BlogCreatePayload & {
+type BlogIdPayload = {
   b_id?: string | number;
   c_id?: string | number;
 };
 
-type BlogDeletePayload = {
-  b_id?: string | number;
-  c_id?: string | number;
-};
+type BlogUpdatePayload = BlogCreatePayload & BlogIdPayload;
 
 const supportedBlogCategories = blogCategoryOptions.map(({ value }) => value);
-
-function getBlogId(payload: BlogUpdatePayload | BlogDeletePayload) {
-  return typeof payload.b_id === "number" || typeof payload.b_id === "string"
-    ? String(payload.b_id).trim()
-    : typeof payload.c_id === "number" || typeof payload.c_id === "string"
-      ? String(payload.c_id).trim()
-      : "";
-}
+const blogIdFields = ["b_id", "c_id"] as const;
 
 function normalizeBlogUrl(url: string) {
   return /^https?:\/\//i.test(url) ? url : `https://${url}`;
 }
 
 function parseBlogValues(payload: BlogCreatePayload) {
-  const category =
-    typeof payload.category === "number" && Number.isInteger(payload.category)
-      ? payload.category
-      : null;
   const url = payload.url?.trim() ?? "";
 
   return {
-    category,
+    category: parseCategory(payload.category),
     name: payload.name?.trim() ?? "",
     url: url ? normalizeBlogUrl(url) : "",
   };
@@ -71,95 +62,70 @@ function validateBlogValues({
   return "";
 }
 
-export async function POST(request: Request) {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "请先登录" }, { status: 401 });
-  }
-
-  const values = parseBlogValues((await request.json()) as BlogCreatePayload);
-  const validationMessage = validateBlogValues(values);
-
-  if (validationMessage) {
-    return NextResponse.json({ message: validationMessage }, { status: 400 });
-  }
-
-  const supabase = await createClient();
-  const { data, error } = await createItem(supabase, "blog", session.user.id, {
-    b_id: randomUUID(),
+function toBlogWriteValues(values: ReturnType<typeof parseBlogValues>) {
+  return {
     category: values.category ?? supportedBlogCategories[0],
     name: values.name,
     url: values.url,
+  };
+}
+
+export async function POST(request: Request) {
+  const authResult = await requireAuthUserId();
+  if (authResult.response) return authResult.response;
+  const { userId } = authResult;
+
+  const values = parseBlogValues((await request.json()) as BlogCreatePayload);
+  const validationMessage = validateBlogValues(values);
+  if (validationMessage) return jsonError(validationMessage);
+
+  const supabase = await createClient();
+  const { data, error } = await createItem(supabase, "blog", userId, {
+    b_id: randomUUID(),
+    ...toBlogWriteValues(values),
   });
 
-  if (error) {
-    return NextResponse.json({ message: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json(data);
+  return error ? jsonError(error.message, 500) : NextResponse.json(data);
 }
 
 export async function PUT(request: Request) {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "请先登录" }, { status: 401 });
-  }
+  const authResult = await requireAuthUserId();
+  if (authResult.response) return authResult.response;
+  const { userId } = authResult;
 
   const payload = (await request.json()) as BlogUpdatePayload;
-  const blogId = getBlogId(payload);
+  const blogId = getPayloadId(payload, blogIdFields);
+  if (!blogId) return jsonError("缺少笔记标识");
+
   const values = parseBlogValues(payload);
   const validationMessage = validateBlogValues(values);
-
-  if (!blogId) {
-    return NextResponse.json({ message: "缺少笔记标识" }, { status: 400 });
-  }
-
-  if (validationMessage) {
-    return NextResponse.json({ message: validationMessage }, { status: 400 });
-  }
+  if (validationMessage) return jsonError(validationMessage);
 
   const supabase = await createClient();
   const { data, error } = await updateItem(
     supabase,
     "blog",
-    session.user.id,
+    userId,
     blogId,
-    {
-      category: values.category ?? supportedBlogCategories[0],
-      name: values.name,
-      url: values.url,
-    },
+    toBlogWriteValues(values),
   );
 
-  if (error) {
-    return NextResponse.json({ message: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json(data);
+  return error ? jsonError(error.message, 500) : NextResponse.json(data);
 }
 
 export async function DELETE(request: Request) {
-  const session = await auth();
+  const authResult = await requireAuthUserId();
+  if (authResult.response) return authResult.response;
+  const { userId } = authResult;
 
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "请先登录" }, { status: 401 });
-  }
-
-  const payload = (await request.json()) as BlogDeletePayload;
-  const blogId = getBlogId(payload);
-
-  if (!blogId) {
-    return NextResponse.json({ message: "缺少笔记标识" }, { status: 400 });
-  }
+  const blogId = getPayloadId(
+    (await request.json()) as BlogIdPayload,
+    blogIdFields,
+  );
+  if (!blogId) return jsonError("缺少笔记标识");
 
   const supabase = await createClient();
-  const { error } = await deleteItem(supabase, "blog", session.user.id, blogId);
+  const { error } = await deleteItem(supabase, "blog", userId, blogId);
 
-  if (error) {
-    return NextResponse.json({ message: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json({ ok: true });
+  return error ? jsonError(error.message, 500) : NextResponse.json({ ok: true });
 }

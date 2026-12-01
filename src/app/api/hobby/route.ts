@@ -1,15 +1,23 @@
 import { randomUUID } from "crypto";
 import { hobbyCategoryOptions } from "@/app/(pages)/home/constant";
 import {
+  deleteOwnOssObjects,
+  getPayloadId,
+  isDateString,
+  jsonError,
+  parseCategory,
+  parsePrice,
+  requireAuthUserId,
+} from "@/app/api/_utils/route-helpers";
+import {
   createItem,
   deleteItem,
   getItemPicture,
   updateItem,
 } from "@/app/utils/database";
-import { deleteOwnOssObject, renameOwnOssObject } from "@/utils/oss-server";
+import { renameOwnOssObject } from "@/utils/oss-server";
 import { createClient } from "@/utils/supabase/server";
 import { NextResponse } from "next/server";
-import { auth } from "../../../../auth";
 
 type HobbyCreatePayload = {
   category?: number;
@@ -19,29 +27,15 @@ type HobbyCreatePayload = {
   timeStamp?: string;
 };
 
-type HobbyUpdatePayload = HobbyCreatePayload & {
+type HobbyIdPayload = {
   c_id?: string | number;
   h_id?: string | number;
 };
 
-type HobbyDeletePayload = {
-  c_id?: string | number;
-  h_id?: string | number;
-};
+type HobbyUpdatePayload = HobbyCreatePayload & HobbyIdPayload;
 
 const supportedHobbyCategories = hobbyCategoryOptions.map(({ value }) => value);
-
-function isDateString(value: string) {
-  return /^\d{4}-\d{2}-\d{2}$/.test(value);
-}
-
-function getHobbyId(payload: HobbyUpdatePayload | HobbyDeletePayload) {
-  return typeof payload.h_id === "number" || typeof payload.h_id === "string"
-    ? String(payload.h_id).trim()
-    : typeof payload.c_id === "number" || typeof payload.c_id === "string"
-      ? String(payload.c_id).trim()
-      : "";
-}
+const hobbyIdFields = ["h_id", "c_id"] as const;
 
 function parseHobbyImageUrls(value: HobbyCreatePayload["pic_urls"]) {
   if (Array.isArray(value)) {
@@ -58,20 +52,11 @@ function parseHobbyImageUrls(value: HobbyCreatePayload["pic_urls"]) {
 }
 
 function parseHobbyValues(payload: HobbyCreatePayload) {
-  const price =
-    typeof payload.price === "number" && Number.isFinite(payload.price)
-      ? Number(payload.price.toFixed(2))
-      : null;
-  const category =
-    typeof payload.category === "number" && Number.isInteger(payload.category)
-      ? payload.category
-      : null;
-
   return {
-    category,
+    category: parseCategory(payload.category),
     name: payload.name?.trim() ?? "",
     picUrls: parseHobbyImageUrls(payload.pic_urls),
-    price,
+    price: parsePrice(payload.price),
     timeStamp: payload.timeStamp?.trim() ?? "",
   };
 }
@@ -135,21 +120,16 @@ function validateHobbyValues({
 }
 
 export async function POST(request: Request) {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "请先登录" }, { status: 401 });
-  }
+  const authResult = await requireAuthUserId();
+  if (authResult.response) return authResult.response;
+  const { userId } = authResult;
 
   const values = parseHobbyValues((await request.json()) as HobbyCreatePayload);
   const validationMessage = validateHobbyValues(values);
-
-  if (validationMessage) {
-    return NextResponse.json({ message: validationMessage }, { status: 400 });
-  }
+  if (validationMessage) return jsonError(validationMessage);
 
   const supabase = await createClient();
-  const { data, error } = await createItem(supabase, "hobby", session.user.id, {
+  const { data, error } = await createItem(supabase, "hobby", userId, {
     category: values.category ?? supportedHobbyCategories[0],
     h_id: randomUUID(),
     name: values.name,
@@ -158,57 +138,41 @@ export async function POST(request: Request) {
     timeStamp: values.timeStamp,
   });
 
-  if (error) {
-    return NextResponse.json({ message: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json(data);
+  return error ? jsonError(error.message, 500) : NextResponse.json(data);
 }
 
 export async function PUT(request: Request) {
-  const session = await auth();
-
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "请先登录" }, { status: 401 });
-  }
+  const authResult = await requireAuthUserId();
+  if (authResult.response) return authResult.response;
+  const { userId } = authResult;
 
   const payload = (await request.json()) as HobbyUpdatePayload;
-  const hobbyId = getHobbyId(payload);
+  const hobbyId = getPayloadId(payload, hobbyIdFields);
+  if (!hobbyId) return jsonError("缺少爱好标识");
+
   const values = parseHobbyValues(payload);
   const validationMessage = validateHobbyValues(values);
-
-  if (!hobbyId) {
-    return NextResponse.json({ message: "缺少爱好标识" }, { status: 400 });
-  }
-
-  if (validationMessage) {
-    return NextResponse.json({ message: validationMessage }, { status: 400 });
-  }
+  if (validationMessage) return jsonError(validationMessage);
 
   const supabase = await createClient();
-  const { data: currentHobby, error: currentHobbyError } =
-    await getItemPicture(supabase, "hobby", session.user.id, hobbyId);
-
-  if (currentHobbyError) {
-    return NextResponse.json(
-      { message: currentHobbyError.message },
-      { status: 500 },
-    );
-  }
+  const { data: currentHobby, error: currentHobbyError } = await getItemPicture(
+    supabase,
+    "hobby",
+    userId,
+    hobbyId,
+  );
+  if (currentHobbyError) return jsonError(currentHobbyError.message, 500);
 
   try {
     const nextPictureUrlSet = new Set(values.picUrls);
     const removedPictureUrls = (currentHobby?.pic_urls ?? []).filter(
       (pictureUrl) => !nextPictureUrlSet.has(pictureUrl),
     );
-
-    for (const pictureUrl of removedPictureUrls) {
-      await deleteOwnOssObject(pictureUrl, session.user.id, ["hobby"]);
-    }
-  } catch (error) {
-    return NextResponse.json(
-      { message: error instanceof Error ? error.message : "删除图片失败" },
-      { status: 500 },
+    await deleteOwnOssObjects(removedPictureUrls, userId, ["hobby"]);
+  } catch (deleteError) {
+    return jsonError(
+      deleteError instanceof Error ? deleteError.message : "删除图片失败",
+      500,
     );
   }
 
@@ -220,92 +184,59 @@ export async function PUT(request: Request) {
         currentImageUrls: currentHobby.pic_urls ?? [],
         nextImageUrls: values.picUrls,
         nextName: values.name,
-        userId: session.user.id,
+        userId,
       });
-    } catch (error) {
-      return NextResponse.json(
-        {
-          message:
-            error instanceof Error ? error.message : "重命名爱好图片失败",
-        },
-        { status: 500 },
+    } catch (renameError) {
+      return jsonError(
+        renameError instanceof Error
+          ? renameError.message
+          : "重命名爱好图片失败",
+        500,
       );
     }
   }
 
-  const { data, error } = await updateItem(
-    supabase,
-    "hobby",
-    session.user.id,
-    hobbyId,
-    {
-      category: values.category ?? supportedHobbyCategories[0],
-      name: values.name,
-      pic_urls: nextPicUrls,
-      price: values.price ?? 0,
-      timeStamp: values.timeStamp,
-    },
-  );
+  const { data, error } = await updateItem(supabase, "hobby", userId, hobbyId, {
+    category: values.category ?? supportedHobbyCategories[0],
+    name: values.name,
+    pic_urls: nextPicUrls,
+    price: values.price ?? 0,
+    timeStamp: values.timeStamp,
+  });
 
-  if (error) {
-    return NextResponse.json({ message: error.message }, { status: 500 });
-  }
-
-  return NextResponse.json(data);
+  return error ? jsonError(error.message, 500) : NextResponse.json(data);
 }
 
 export async function DELETE(request: Request) {
-  const session = await auth();
+  const authResult = await requireAuthUserId();
+  if (authResult.response) return authResult.response;
+  const { userId } = authResult;
 
-  if (!session?.user?.id) {
-    return NextResponse.json({ message: "请先登录" }, { status: 401 });
-  }
-
-  const payload = (await request.json()) as HobbyDeletePayload;
-  const hobbyId = getHobbyId(payload);
-
-  if (!hobbyId) {
-    return NextResponse.json({ message: "缺少爱好标识" }, { status: 400 });
-  }
+  const hobbyId = getPayloadId(
+    (await request.json()) as HobbyIdPayload,
+    hobbyIdFields,
+  );
+  if (!hobbyId) return jsonError("缺少爱好标识");
 
   const supabase = await createClient();
-  const { data: currentHobby, error: currentHobbyError } =
-    await getItemPicture(supabase, "hobby", session.user.id, hobbyId);
-
-  if (currentHobbyError) {
-    return NextResponse.json(
-      { message: currentHobbyError.message },
-      { status: 500 },
-    );
-  }
-
-  if (!currentHobby) {
-    return NextResponse.json({ message: "爱好不存在" }, { status: 404 });
-  }
-
-  try {
-    const currentPictureUrls = currentHobby.pic_urls ?? [];
-
-    for (const pictureUrl of currentPictureUrls) {
-      await deleteOwnOssObject(pictureUrl, session.user.id, ["hobby"]);
-    }
-  } catch (error) {
-    return NextResponse.json(
-      { message: error instanceof Error ? error.message : "删除图片失败" },
-      { status: 500 },
-    );
-  }
-
-  const { error } = await deleteItem(
+  const { data: currentHobby, error: currentHobbyError } = await getItemPicture(
     supabase,
     "hobby",
-    session.user.id,
+    userId,
     hobbyId,
   );
+  if (currentHobbyError) return jsonError(currentHobbyError.message, 500);
+  if (!currentHobby) return jsonError("爱好不存在", 404);
 
-  if (error) {
-    return NextResponse.json({ message: error.message }, { status: 500 });
+  try {
+    await deleteOwnOssObjects(currentHobby.pic_urls ?? [], userId, ["hobby"]);
+  } catch (deleteError) {
+    return jsonError(
+      deleteError instanceof Error ? deleteError.message : "删除图片失败",
+      500,
+    );
   }
 
-  return NextResponse.json({ ok: true });
+  const { error } = await deleteItem(supabase, "hobby", userId, hobbyId);
+  return error ? jsonError(error.message, 500) : NextResponse.json({ ok: true });
 }

@@ -220,7 +220,7 @@ node --test tests/resume.test.mjs tests/scroll-activity-performance.test.mjs
 
 - 节点支持分类、多标签、富文本和图片；连线支持名称与有向关系。
 - 从连接点拖线到空白处可新增关联节点，名称在画布内输入；回车或失焦确认，Esc 或空名称取消。
-- 点击连线后可在右侧关系详情直接修改名称和方向；Delete、Backspace 删除选中内容，关联连线一起删除，可撤销。
+- 点击连线后可在右侧关系详情直接修改名称和方向；节点删除包含全部有向后代，确认后关联连线一起移除，可撤销，Delete、Backspace 与详情删除共用同一确认流程。
 - 支持搜索、框选、多选、平移、缩放、固定节点与手动触发自动布局。
 - 背景纹理、颜色、节点外观、发光、连线和标签显示设置随图谱保存。
 - 使用保存按钮或 Ctrl/Cmd+S 手动保存，不自动保存；离开未保存页面时提供提醒。保存覆盖服务器上的现有图谱。
@@ -228,6 +228,9 @@ node --test tests/resume.test.mjs tests/scroll-activity-performance.test.mjs
 - 节点详情默认阅读，点击编辑后显示富文本工具栏；可拖动分隔线调整详情栏宽度并记住偏好，也可在页面内展开阅读。
 - 正文支持表格、增删行列、表头、合并与拆分单元格，以及文字选色、主题预设和恢复默认色；阅读与编辑沿用同一份富文本结构。
 - 分类选色面板的色相条右侧提供随机颜色按钮，完整 RGB 色域内随机、不限制灰暗范围且保持不透明；沿用原有撤销和手动保存流程。
+- 选中或框选节点后，原生工具栏支持批量删除、修改分类、添加或移除标签，显示选中数量、实际影响数量与不可见节点数量；操作包含全部有向后代，隐藏节点和被其他分支引用的共享节点也会受影响。
+- 有向分支节点旁提供展开／收起按钮，收起时隐藏整条后续分支及连线；展开保留子节点各自的折叠状态，随图谱手动保存。普通无向关联不参与分支判断，可在关系详情开启有向关系。
+- 搜索期间临时展示匹配及其直接关联节点，清空搜索后恢复折叠状态；移动端可临时展开浏览，不修改已保存图谱或产生未保存提示。
 
 图片可粘贴、拖入或选择文件，支持 `image/*`，单张不超过 5 MB。保存前使用浏览器临时地址，保存时上传到公开 OSS 路径 `atlas/{userId}/{fileName}`，文件名使用 UUID。图谱不保存图片二进制。
 
@@ -235,9 +238,9 @@ node --test tests/resume.test.mjs tests/scroll-activity-performance.test.mjs
 
 ### 知识回顾样课（teach）
 
-独立样课保存在 [`docs/learning/docker-basics`](docs/learning/docker-basics)，从星图中已有的「镜像（Image）」「容器（Container）」节点出发，以 Docker 官方文档补充应用场景。
+独立样课已迁至本机统一学习目录 [`D:\Claire\learning\Docker入门`](D:/Claire/learning/Docker入门)，不再随业务仓库保存。从星图中已有的「镜像（Image）」「容器（Container）」节点出发，以 Docker 官方文档补充应用场景。
 
-- 直接用浏览器打开 [`第一节：同一镜像，为什么是两个世界？`](docs/learning/docker-basics/lessons/0001-image-vs-container.html)，无需启动应用、登录账号或安装 Docker。
+- 直接用浏览器打开 [`第一节：同一镜像，为什么是两个世界？`](D:/Claire/learning/Docker入门/课程/0001-镜像与容器.html)，无需启动应用、登录账号或安装 Docker。
 - 约 5～8 分钟，依次完成回想、图解、应用题与自己的话总结；另附可打印的速查页，支持随系统切换深浅色。
 - 选择题反馈是预设解释，不是 AI 实时评分；开放题不自动评分，未完成实际作答前不记录「已掌握」。
 - 页面不执行 Docker 命令、不发送或保存答案；刷新或关闭后输入会清空，不包含登录凭据或完整星图快照。
@@ -246,7 +249,7 @@ node --test tests/resume.test.mjs tests/scroll-activity-performance.test.mjs
 样课反馈逻辑可独立验证：
 
 ```bash
-node --test docs/learning/docker-basics/tests/lesson.test.mjs
+node --test "D:/Claire/learning/Docker入门/tests/lesson.test.mjs"
 ```
 
 ### 分享表：`hobby_shares`

@@ -35,6 +35,7 @@ test("dragging and selecting retain measured dimensions and connection handles",
     dragPositions: {}, nodeMeasurements: {}, selectedNodeIds: new Set(),
     readOnly: false, saving: false, token: { colorPrimary: "#1677ff" },
     resize: () => {}, appearance: { glowScope: "off" }, newNode: null, finishCreate: () => {},
+    query: "", toggleCollapse: () => {},
   };
   const setters = Object.fromEntries([
     ["setDragPositions", "dragPositions"],

@@ -1,19 +1,36 @@
 import { createHmac } from "crypto";
 
-export type DeleteOwnOssObjectDirectory =
-  | "atlas"
-  | "avatars"
-  | "clothes"
-  | "pants"
-  | "toiletries"
-  | "books"
-  | "hobby"
-  | "cosmetic"
-  | "skincare";
+export const OSS_UPLOAD_DIRECTORIES = [
+  "atlas",
+  "avatars",
+  "clothes",
+  "pants",
+  "toiletries",
+  "books",
+  "hobby",
+  "cosmetic",
+  "skincare",
+] as const;
 
-type OssConfig = ReturnType<typeof getOssConfig>;
+export type OssUploadDirectory = (typeof OSS_UPLOAD_DIRECTORIES)[number];
+export type DeleteOwnOssObjectDirectory = OssUploadDirectory;
+export type OssUploadKind = "image" | "file";
 
-function getOssConfig() {
+export type OssConfig = ReturnType<typeof getOssConfig>;
+
+const ALLOWED_DIRECTORY_SET = new Set<string>(OSS_UPLOAD_DIRECTORIES);
+
+export function isAllowedOssDirectory(
+  directory: string,
+): directory is OssUploadDirectory {
+  return ALLOWED_DIRECTORY_SET.has(directory);
+}
+
+export function isAllowedOssKind(kind: string): kind is OssUploadKind {
+  return kind === "image" || kind === "file";
+}
+
+export function getOssConfig() {
   const accessKeyId = process.env.ALIYUN_OSS_ACCESS_KEY_ID?.trim() ?? "";
   const accessKeySecret =
     process.env.ALIYUN_OSS_ACCESS_KEY_SECRET?.trim() ?? "";
@@ -35,13 +52,20 @@ function getOssConfig() {
   };
 }
 
-function signOssRequest(stringToSign: string, accessKeySecret: string) {
+export function encodeOssObjectKey(objectKey: string) {
+  return objectKey.split("/").map(encodeURIComponent).join("/");
+}
+
+export function signOssRequest(stringToSign: string, accessKeySecret: string) {
   return createHmac("sha1", accessKeySecret)
     .update(stringToSign)
     .digest("base64");
 }
 
-function getObjectKeyFromPublicUrl(fileUrl: string, publicBaseUrl: string) {
+export function getObjectKeyFromPublicUrl(
+  fileUrl: string,
+  publicBaseUrl: string,
+) {
   try {
     const target = new URL(fileUrl);
     const base = new URL(publicBaseUrl);
@@ -65,7 +89,7 @@ function getObjectKeyFromPublicUrl(fileUrl: string, publicBaseUrl: string) {
   }
 }
 
-function sanitizeOssFileName(fileName: string) {
+export function sanitizeOssFileName(fileName: string) {
   return fileName
     .trim()
     .replace(/[\\/:*?"<>|#%{}^~[\]`]/g, "_")
@@ -74,7 +98,7 @@ function sanitizeOssFileName(fileName: string) {
     .slice(0, 120);
 }
 
-function splitSafeFileName(fileName: string, fallbackBaseName: string) {
+export function splitSafeFileName(fileName: string, fallbackBaseName: string) {
   const safeFileName = sanitizeOssFileName(fileName);
   const dotIndex = safeFileName.lastIndexOf(".");
   const rawBaseName =
@@ -100,13 +124,16 @@ async function objectExists(objectKey: string, ossConfig: OssConfig) {
     `HEAD\n\n\n${date}\n${resource}`,
     ossConfig.accessKeySecret,
   );
-  const response = await fetch(`${ossConfig.host}/${encodeURI(objectKey)}`, {
-    headers: {
-      Authorization: `OSS ${ossConfig.accessKeyId}:${signature}`,
-      Date: date,
+  const response = await fetch(
+    `${ossConfig.host}/${encodeOssObjectKey(objectKey)}`,
+    {
+      headers: {
+        Authorization: `OSS ${ossConfig.accessKeyId}:${signature}`,
+        Date: date,
+      },
+      method: "HEAD",
     },
-    method: "HEAD",
-  });
+  );
 
   if (response.status === 404) {
     return false;
@@ -119,24 +146,27 @@ async function objectExists(objectKey: string, ossConfig: OssConfig) {
   return true;
 }
 
-async function createUniqueObjectKey({
+export async function createUniqueOssObjectKey({
   directory,
-  extension,
+  extension: explicitExtension,
+  fallbackBaseName = "image",
   fileName,
   ossConfig,
   userId,
 }: {
-  directory: DeleteOwnOssObjectDirectory;
-  extension: string;
+  directory: OssUploadDirectory;
+  extension?: string;
+  fallbackBaseName?: string;
   fileName: string;
   ossConfig: OssConfig;
   userId: string;
 }) {
-  const { baseName } = splitSafeFileName(fileName, "image");
+  const parsed = splitSafeFileName(fileName, fallbackBaseName);
+  const extension = explicitExtension || parsed.extension;
 
   for (let index = 1; index <= 999; index += 1) {
     const suffix = index === 1 ? "" : `_${index}`;
-    const candidateKey = `${directory}/${userId}/${baseName}${suffix}.${extension}`;
+    const candidateKey = `${directory}/${userId}/${parsed.baseName}${suffix}.${extension}`;
 
     if (!(await objectExists(candidateKey, ossConfig))) {
       return candidateKey;
@@ -146,10 +176,20 @@ async function createUniqueObjectKey({
   throw new Error("同名 OSS 文件过多，请更换名称后重试");
 }
 
-function isOwnAllowedObjectKey(
+export function createOssFileObjectKey(
+  userId: string,
+  fileName: string,
+  directory: OssUploadDirectory,
+) {
+  const safeFileName = sanitizeOssFileName(fileName) || "未命名文件";
+
+  return `${directory}/${userId}/${safeFileName}`;
+}
+
+export function isOwnAllowedObjectKey(
   key: string,
   userId: string,
-  allowedDirectories: DeleteOwnOssObjectDirectory[],
+  allowedDirectories: OssUploadDirectory[],
 ) {
   return allowedDirectories.some((directory) =>
     key.startsWith(`${directory}/${userId}/`),
@@ -178,7 +218,7 @@ export async function deleteOwnOssObject(
     `DELETE\n\n\n${date}\n${resource}`,
     ossConfig.accessKeySecret,
   );
-  const response = await fetch(`${ossConfig.host}/${encodeURI(key)}`, {
+  const response = await fetch(`${ossConfig.host}/${encodeOssObjectKey(key)}`, {
     headers: {
       Authorization: `OSS ${ossConfig.accessKeyId}:${signature}`,
       Date: date,
@@ -225,7 +265,7 @@ export async function renameOwnOssObject({
   }
 
   const extension = getExtensionFromObjectKey(currentKey);
-  const targetKey = await createUniqueObjectKey({
+  const targetKey = await createUniqueOssObjectKey({
     directory,
     extension,
     fileName: `${nextBaseName}.${extension}`,
@@ -238,20 +278,23 @@ export async function renameOwnOssObject({
   }
 
   const date = new Date().toUTCString();
-  const copySource = `/${ossConfig.bucket}/${encodeURI(currentKey)}`;
+  const copySource = `/${ossConfig.bucket}/${encodeOssObjectKey(currentKey)}`;
   const resource = `/${ossConfig.bucket}/${targetKey}`;
   const signature = signOssRequest(
     `PUT\n\n\n${date}\nx-oss-copy-source:${copySource}\n${resource}`,
     ossConfig.accessKeySecret,
   );
-  const response = await fetch(`${ossConfig.host}/${encodeURI(targetKey)}`, {
-    headers: {
-      Authorization: `OSS ${ossConfig.accessKeyId}:${signature}`,
-      Date: date,
-      "x-oss-copy-source": copySource,
+  const response = await fetch(
+    `${ossConfig.host}/${encodeOssObjectKey(targetKey)}`,
+    {
+      headers: {
+        Authorization: `OSS ${ossConfig.accessKeyId}:${signature}`,
+        Date: date,
+        "x-oss-copy-source": copySource,
+      },
+      method: "PUT",
     },
-    method: "PUT",
-  });
+  );
 
   if (!response.ok) {
     throw new Error("重命名 OSS 文件失败");
@@ -259,5 +302,5 @@ export async function renameOwnOssObject({
 
   await deleteOwnOssObject(fileUrl, userId, allowedDirectories);
 
-  return `${ossConfig.publicBaseUrl}/${encodeURI(targetKey)}`;
+  return `${ossConfig.publicBaseUrl}/${encodeOssObjectKey(targetKey)}`;
 }

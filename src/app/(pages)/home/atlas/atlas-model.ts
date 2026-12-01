@@ -13,6 +13,7 @@ export type AtlasNode = {
   tags: string[];
   position: { x: number; y: number };
   fixed: boolean;
+  collapsed?: boolean;
   example?: boolean;
   body: AtlasDocument;
   image?: string;
@@ -154,6 +155,121 @@ export function moveAtlasNodes(graph: AtlasGraph, moved: { id: string; position:
     return { ...node, position };
   });
   return changed ? { ...graph, nodes } : graph;
+}
+
+function atlasChildren(graph: AtlasGraph) {
+  const children = new Map(graph.nodes.map(node => [node.id, [] as string[]]));
+  for (const edge of graph.edges)
+    if (edge.directed && children.has(edge.target)) children.get(edge.source)?.push(edge.target);
+  return children;
+}
+
+function walkAtlasBranches(children: Map<string, string[]>, roots: Iterable<string>) {
+  const ids = new Set([...roots].filter(id => children.has(id)));
+  const pending = [...ids];
+  for (let index = 0; index < pending.length; index++)
+    for (const child of children.get(pending[index]) ?? [])
+      if (!ids.has(child)) { ids.add(child); pending.push(child); }
+  return ids;
+}
+
+/** 普通关联不表示下级；共享节点、隐藏节点与重叠分支均只计算一次。 */
+export function atlasBranchNodeIds(graph: AtlasGraph, roots: Iterable<string>) {
+  return walkAtlasBranches(atlasChildren(graph), roots);
+}
+
+/** 线性遍历合并分支；强连通分量保留一个可展开入口，外部收起祖先优先。 */
+export function atlasHiddenNodeIds(graph: AtlasGraph) {
+  const roots = graph.nodes.filter(node => node.collapsed).map(node => node.id);
+  if (!roots.length) return new Set<string>();
+  const children = atlasChildren(graph);
+  const parents = new Map([...children.keys()].map(id => [id, [] as string[]]));
+  for (const [source, targets] of children)
+    for (const target of targets) parents.get(target)!.push(source);
+  const visited = new Set<string>();
+  const order: string[] = [];
+  // 迭代式 Kosaraju，避免长链递归溢出或按每个收起节点重复遍历。
+  for (const root of children.keys()) {
+    if (visited.has(root)) continue;
+    const pending: [string, boolean][] = [[root, false]];
+    while (pending.length) {
+      const [id, finished] = pending.pop()!;
+      if (finished) { order.push(id); continue; }
+      if (visited.has(id)) continue;
+      visited.add(id);
+      pending.push([id, true]);
+      for (const child of children.get(id)!)
+        if (!visited.has(child)) pending.push([child, false]);
+    }
+  }
+  const component = new Map<string, number>();
+  for (let index = order.length - 1; index >= 0; index--) {
+    const root = order[index];
+    if (component.has(root)) continue;
+    const pending = [root];
+    component.set(root, index);
+    for (let cursor = 0; cursor < pending.length; cursor++)
+      for (const parent of parents.get(pending[cursor])!)
+        if (!component.has(parent)) { component.set(parent, index); pending.push(parent); }
+  }
+  const hidden = walkAtlasBranches(children, roots);
+  const covered = new Set<number>();
+  for (const id of hidden)
+    for (const child of children.get(id)!)
+      if (component.get(id) !== component.get(child)) covered.add(component.get(child)!);
+  const preserved = new Set<number>();
+  for (const root of roots) {
+    const group = component.get(root)!;
+    if (!covered.has(group) && !preserved.has(group)) {
+      hidden.delete(root);
+      preserved.add(group);
+    }
+  }
+  return hidden;
+}
+
+/** 只更新当前节点，保留嵌套分支状态、位置及历史快照。 */
+export function setAtlasNodeCollapsed(graph: AtlasGraph, id: string, collapsed: boolean): AtlasGraph {
+  const node = graph.nodes.find(item => item.id === id);
+  if (!node || !!node.collapsed === collapsed) return graph;
+  return { ...graph, nodes: graph.nodes.map(item => item.id === id ? { ...item, collapsed } : item) };
+}
+
+export type AtlasBatchUpdate =
+  | { type: "category"; categoryId: string }
+  | { type: "tags"; mode: "add" | "remove"; tags: string[] };
+
+/** 校验通过后才生成一个草稿快照，不覆盖其他标签或部分提交。 */
+export function batchUpdateAtlasNodes(graph: AtlasGraph, roots: Iterable<string>, action: AtlasBatchUpdate): AtlasGraph {
+  const ids = atlasBranchNodeIds(graph, roots);
+  if (action.type === "category" && !graph.categories.some(category => category.id === action.categoryId))
+    throw new Error("分类不存在，请重新选择");
+  const tags = action.type === "tags" ? [...new Set(action.tags.map(tag => tag.trim()).filter(Boolean))] : [];
+  if (tags.some(tag => tag.length > 100)) throw new Error("每个标签最多 100 个字符");
+  let changed = false;
+  const nodes = graph.nodes.map(node => {
+    if (!ids.has(node.id)) return node;
+    if (action.type === "category") {
+      if (node.categoryId === action.categoryId) return node;
+      changed = true;
+      return { ...node, categoryId: action.categoryId };
+    }
+    const nextTags = action.mode === "add" ? [...new Set([...node.tags, ...tags])] : node.tags.filter(tag => !tags.includes(tag));
+    if (nextTags.length > 100) throw new Error("每个节点最多 100 个标签，未应用本次操作");
+    if (nextTags.length === node.tags.length && nextTags.every((tag, index) => tag === node.tags[index])) return node;
+    changed = true;
+    return { ...node, tags: nextTags };
+  });
+  return changed ? { ...graph, nodes } : graph;
+}
+
+/** 删除分支与所有关联连线；资源仍由原有手动保存流程清理。 */
+export function removeAtlasNodes(graph: AtlasGraph, roots: Iterable<string>, edgeIds: Iterable<string> = []): AtlasGraph {
+  const ids = atlasBranchNodeIds(graph, roots);
+  const removedEdges = new Set(edgeIds);
+  const nodes = ids.size ? graph.nodes.filter(node => !ids.has(node.id)) : graph.nodes;
+  const edges = graph.edges.filter(edge => !removedEdges.has(edge.id) && !ids.has(edge.source) && !ids.has(edge.target));
+  return nodes.length === graph.nodes.length && edges.length === graph.edges.length ? graph : { ...graph, nodes, edges };
 }
 
 /** 创建本地示例，首次保存前不写入数据库。 */
@@ -393,6 +509,7 @@ export function validateGraph(value: unknown): asserts value is AtlasGraph {
       !finite(node.position.x) ||
       !finite(node.position.y) ||
       typeof node.fixed !== "boolean" ||
+      (node.collapsed !== undefined && typeof node.collapsed !== "boolean") ||
       !Array.isArray(node.tags) ||
       node.tags.length > 100 ||
       !node.tags.every((tag) => text(tag, 100)) ||
