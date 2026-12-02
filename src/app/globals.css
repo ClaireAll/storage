@@ -1,2 +1,19 @@
 @import "tailwindcss";
+@import "tw-animate-css";
 @source "../";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-background: #fff;
+  --color-foreground: rgb(0 0 0 / 88%);
+  --color-primary: #455ce9;
+  --color-primary-foreground: #fff;
+  --color-secondary: #f5f5f5;
+  --color-secondary-foreground: #1c1d20;
+  --color-accent: rgb(0 0 0 / 6%);
+  --color-accent-foreground: rgb(0 0 0 / 88%);
+  --color-input: #d9d9d9;
+  --color-ring: #455ce9;
+  --color-muted-foreground: #737373;
+  --color-destructive: #ff4d4f;
+}

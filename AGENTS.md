@@ -18,10 +18,8 @@ Codex 记忆存放在 `D:\Claire\memory`。保持 `C:\Users\Claire\.codex\memori
 
 ## 组件
 
-1. 能使用 Ant Design 组件时，优先使用 Ant Design 组件。
-2. 不要重复手写 Ant Design 已经提供的组件能力。
-3. 使用 Ant Design 时，优先使用当前版本推荐的新属性和新方法。
-4. Ant Design v6 组件库的使用，要符合其组件规范，避免使用过时的属性和方法。
+1. 优先复用 `src/components/ui` 中的 shadcn/ui 组件。
+2. 图标使用 Lucide。
 
 ## 滚动性能
 

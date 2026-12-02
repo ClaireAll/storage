@@ -1,4 +1,3 @@
-import { AntdRegistry } from "@ant-design/nextjs-registry";
 import type { Metadata } from "next";
 import "./globals.css";
 
@@ -12,10 +11,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="zh-CN">
-      <body>
-        <AntdRegistry>{children}</AntdRegistry>
-      </body>
+    <html lang="zh-CN" suppressHydrationWarning>
+      <body>{children}</body>
     </html>
   );
 }
